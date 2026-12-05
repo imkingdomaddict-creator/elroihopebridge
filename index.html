@@ -2749,10 +2749,32 @@ const FALLBACK_QUOTES = [
 let _allQuotes = [];
 let _currentQuote = null;
 
+// ── WEEKEND-SKIP HELPERS ─────────────────────────────────────────
+// Returns the actual calendar date in WAT (UTC+1) as YYYY-MM-DD
 function watToday(){ return new Date(Date.now()+3600000).toISOString().slice(0,10); }
+// Returns true if the given YYYY-MM-DD string falls on a Saturday or Sunday
+function isWeekend(dateStr){ const d=new Date(dateStr+'T12:00:00Z'); return d.getDay()===0||d.getDay()===6; }
+// Returns the next weekday date (Mon–Fri) on or after the given YYYY-MM-DD string
+function nextWeekday(dateStr){
+  const d=new Date(dateStr+'T12:00:00Z');
+  while(d.getDay()===0||d.getDay()===6) d.setUTCDate(d.getUTCDate()+1);
+  return d.toISOString().slice(0,10);
+}
+// Returns today's WAT date, advanced to Monday if today is a weekend
+function watWeekdayToday(){ return nextWeekday(watToday()); }
+// Counts weekday-only days since the Unix epoch start (for cycling fallback quotes on weekdays only)
+function weekdayDayIndex(){
+  const msPerDay=86400000;
+  let count=0;
+  const d=new Date(0);
+  const target=new Date(Date.now()+3600000); target.setUTCHours(0,0,0,0);
+  while(d<target){ const day=d.getDay(); if(day!==0&&day!==6) count++; d.setUTCDate(d.getUTCDate()+1); }
+  return count;
+}
+
 async function pickTodaysQuote(quotes){
-  const today=watToday();
-  const rotate=()=>quotes[Math.floor(Date.now()/86400000)%quotes.length];
+  const today=watWeekdayToday();          // always a Mon–Fri date
+  const rotate=()=>quotes[weekdayDayIndex()%quotes.length];
   if(!quotes.some(q=>'shown_on' in q)) return rotate();            // column not added yet
   const done=quotes.find(q=>q.shown_on===today); if(done) return done;
   let pool=quotes.filter(q=>!q.shown_on);
@@ -2773,6 +2795,8 @@ async function toggleQuotePosted(i){
 }
 async function getAllArticlesRaw(){ return (await supabaseFetch('articles?order=id.asc')) || []; }
 async function initDailyQuote() {
+  // No Word of Hope on weekends — it only appears Monday through Friday
+  if (isWeekend(watToday())) return;
   const today = watToday();
   const seen = localStorage.getItem('dq_seen');
   if (seen === today) return;
@@ -2780,7 +2804,7 @@ async function initDailyQuote() {
     try {
       let quotes = await supabaseFetch('daily_quotes?order=created_at.asc') || [];
       let q;
-      if (!quotes.length) { quotes = FALLBACK_QUOTES; q = quotes[Math.floor(Date.now()/86400000) % quotes.length]; }
+      if (!quotes.length) { quotes = FALLBACK_QUOTES; q = quotes[weekdayDayIndex() % quotes.length]; }
       else q = await pickTodaysQuote(quotes);
       _allQuotes = quotes;
       _currentQuote = q;
@@ -2963,16 +2987,21 @@ async function renderAdminQuotes() {
   const allQ = usingFallback ? FALLBACK_QUOTES : saved;
   const todayIndex = Math.floor(Date.now() / 86400000);
 
-  // Build schedule — show next 14 days
+  // Build schedule — show next 14 WEEKDAYS (Mon–Fri only; skip Sat & Sun)
   const rows = [];
-  for (let i = 0; i < 14; i++) {
-    const dayNum = todayIndex + i;
+  let weekdayCount = 0, calOffset = 0;
+  const baseWeekdayIdx = weekdayDayIndex();
+  while (weekdayCount < 14) {
+    const date = new Date();
+    date.setDate(date.getDate() + calOffset);
+    const dow = date.getDay();
+    if (dow === 0 || dow === 6) { calOffset++; continue; } // skip weekends
+    const i = calOffset; // kept for isToday check
+    const dayNum = baseWeekdayIdx + weekdayCount;
     const qIndex = dayNum % allQ.length;
     const q = allQ[qIndex];
-    const date = new Date();
-    date.setDate(date.getDate() + i);
     const dateStr = date.toLocaleDateString('en-NG',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
-    const isToday = i === 0;
+    const isToday = calOffset === 0;
     const isFallback = usingFallback;
 
     if (isFallback) {
@@ -3005,6 +3034,8 @@ async function renderAdminQuotes() {
           ${q.id ? `<button class="admin-delete-btn" style="flex-shrink:0;font-size:0.7rem;" onclick="deleteDailyQuote('${q.id}')">🗑</button>` : ''}
         </div>`);
     }
+    weekdayCount++;
+    calOffset++;
   }
 
   const escq = t => String(t).replace(/</g,'&lt;');
